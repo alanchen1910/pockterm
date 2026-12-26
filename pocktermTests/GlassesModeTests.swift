@@ -143,3 +143,34 @@ private struct GlassesFixture {
     f.manager.setGlassesMode(false)
     #expect(!keyBar.scrollsLocally)
 }
+
+// Added for the split browser workspace.
+@Test func splitHasSafeBounds() {
+    #expect(GlassesSplit.terminalWidth(total: 1920, fraction: 0.5) == 960)
+    #expect(GlassesSplit.terminalWidth(total: 1920, fraction: 0.05) == 576)
+    #expect(GlassesSplit.terminalWidth(total: 1920, fraction: 1) == 1344)
+    #expect(GlassesSplit.terminalWidth(total: 1365, fraction: 0.5) == 682)
+}
+
+@Test func browserHitTestingExcludesTerminalAndKeyboard() {
+    let screen = CGSize(width: 1920, height: 1200)
+    let terminal = CGSize(width: 960, height: 800)
+    func hit(_ x: CGFloat, _ y: CGFloat) -> Bool {
+        GlassesSplit.isBrowser(CGPoint(x: x, y: y), terminal: terminal, screen: screen)
+    }
+    #expect(!hit(959, 0))
+    #expect(hit(960, 0))
+    #expect(hit(1919, 799))
+    #expect(!hit(960, 800))
+    #expect(!hit(1920, 0))
+    #expect(!GlassesSplit.isBrowser(CGPoint(x: 1500, y: 40), terminal: screen, screen: screen))
+}
+
+@Test func browserOnlyOpensWebAddresses() {
+    #expect(BrowserAddress.resolve(" example.com/docs ")?.absoluteString == "https://example.com/docs")
+    #expect(BrowserAddress.resolve("http://localhost:8080")?.port == 8080)
+    for invalid in ["", "bad host", "file:///tmp/test", "javascript:alert(1)", "ssh://server",
+                    "https://user:pass@example.com", "data:text/html,test"] {
+        #expect(BrowserAddress.resolve(invalid) == nil)
+    }
+}

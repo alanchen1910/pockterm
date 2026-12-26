@@ -1,8 +1,9 @@
+// Modified for the split browser and terminal workspace.
 import SwiftUI
 
 /// The phone's content area in glasses mode: a trackpad for the pointer on the
-/// glasses, or the active session's files, where the terminal would be; and the
-/// keyboard typing into the terminal on the glasses. While the session isn't
+/// glasses, web controls or the active session's files. Web owns keyboard
+/// focus exclusively while its controls are open. While the session isn't
 /// connected, it shows the session's status instead, with its buttons live.
 ///
 /// Keyboard avoidance is manual, the same way AssistantView does it: iOS 26's
@@ -19,7 +20,16 @@ struct GlassesPhoneContent: View {
     @State private var textEntryRefocus = 0
     @State private var containerBottom: CGFloat = 0
     @State private var keyboardTop: CGFloat = .infinity
-    @AppStorage("glassesPhonePane") private var pane = GlassesPhonePane.trackpad
+    @AppStorage("glassesPhonePane") private var preferredPane = GlassesPhonePane.trackpad
+    @State private var browsing = false
+    private var pane: GlassesPhonePane {
+        get { browsing ? .web : preferredPane }
+        nonmutating set {
+            browsing = newValue == .web
+            if !browsing { preferredPane = newValue }
+        }
+    }
+    private let browser = GlassesBrowser.shared
     @AppStorage(GlassesMouseInput.enabledKey) private var mouseOn = false
     private let mouse = GlassesMouseInput.shared.status
 
@@ -27,16 +37,19 @@ struct GlassesPhoneContent: View {
 
     var body: some View {
         ZStack {
-            KeyboardProxyHost(terminalView: session.terminalView,
-                              focusRequest: focusRequest &+ textEntryRefocus,
-                              onFocusChange: { keyboardUp = $0 })
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if pane != .web {
+                KeyboardProxyHost(terminalView: session.terminalView,
+                                  focusRequest: focusRequest &+ textEntryRefocus,
+                                  onFocusChange: { keyboardUp = $0 })
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             if session.status == .connected {
                 VStack(spacing: 0) {
-                    Picker("Phone Screen", selection: $pane) {
+                    Picker("Phone Screen", selection: Binding(get: { pane }, set: { pane = $0 })) {
                         Text("Trackpad").tag(GlassesPhonePane.trackpad)
+                        Text("Web").tag(GlassesPhonePane.web)
                         Text("Files").tag(GlassesPhonePane.files)
                     }
                     .pickerStyle(.segmented)
@@ -47,6 +60,8 @@ struct GlassesPhoneContent: View {
                     case .trackpad:
                         if mouse.connected && !mouseOn { MouseOffBanner() }
                         GlassesTrackpadView()
+                    case .web:
+                        PhoneBrowserControls(browser: browser) { pane = .trackpad }
                     case .files:
                         FilesBrowserView(model: session.files, embedded: true,
                                          onTextEntryEnded: { textEntryRefocus &+= 1 })
@@ -71,8 +86,13 @@ struct GlassesPhoneContent: View {
                 .allowsHitTesting(false)
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .openGlassesBrowser)) { note in
+            guard session.status == .connected else { return }
+            pane = .web
+            browser.onPhone = browser.hasPage && (note.object as? Bool == true)
+        }
         .background(keyboardOverlapReader)
-        .background(MouseModePresenter(isOn: mouseOn && session.status == .connected,
+        .background(MouseModePresenter(isOn: mouseOn && pane != .web && session.status == .connected,
                                        terminal: session.terminalView)
             .frame(width: 0, height: 0))
     }
@@ -98,5 +118,5 @@ struct GlassesPhoneContent: View {
 
 /// What the phone shows in glasses mode while the session is connected.
 enum GlassesPhonePane: String {
-    case trackpad, files
+    case trackpad, web, files
 }

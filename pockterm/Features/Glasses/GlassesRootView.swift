@@ -1,14 +1,16 @@
+// Modified for the split browser and terminal workspace.
 import SwiftUI
 import SwiftTerm
 import GameController
 
-/// Everything the glasses show: the active session's terminal, full screen
-/// and nothing else, or an idle screen when there's no terminal to show.
+/// The primary glasses workspace and the optional full-width keyboard.
 struct GlassesRootView: View {
     let manager: SessionManager
     let display: ExternalDisplay
     let sceneID: ObjectIdentifier
     private let screenKeyboard = GlassesScreenKeyboard.shared
+
+    private let browser = GlassesBrowser.shared
 
     var body: some View {
         ZStack {
@@ -20,14 +22,25 @@ struct GlassesRootView: View {
                     // keyboard drawn there, rather than sitting under it.
                     GeometryReader { geo in
                         VStack(spacing: 0) {
-                            ZStack {
-                                TerminalHostView(terminalView: session.terminalView, avoidsKeyboard: false)
-                                // Display-only here: its buttons are live on the phone.
-                                SessionStatusView(session: session, manager: manager)
-                                    .environment(\.dynamicTypeSize, .accessibility2)
-                                    .allowsHitTesting(false)
-                                GlassesKeyboardButton()
+                            HStack(spacing: 0) {
+                                ZStack {
+                                    TerminalHostView(terminalView: session.terminalView, avoidsKeyboard: false)
+                                    // Display-only here: its buttons are live on the phone.
+                                    SessionStatusView(session: session, manager: manager)
+                                        .environment(\.dynamicTypeSize, .accessibility2)
+                                        .allowsHitTesting(false)
+                                    GlassesKeyboardButton()
+                                }
+                                .frame(width: browser.split ? GlassesSplit.terminalWidth(
+                                    total: geo.size.width, fraction: browser.fraction
+                                ) : geo.size.width)
+                                if browser.split {
+                                    GlassesBrowserPane(browser: browser)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .clipped()
+                                }
                             }
+                            .frame(maxHeight: .infinity)
                             if screenKeyboard.isUp {
                                 GlassesKeyboardView(model: screenKeyboard)
                                     .frame(height: geo.size.height * GlassesKeyboardLayout.heightFraction)

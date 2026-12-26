@@ -1,4 +1,6 @@
+// Modified for the split browser and terminal workspace.
 import UIKit
+import WebKit
 import GameController
 import Observation
 import SwiftTerm
@@ -27,6 +29,7 @@ final class GlassesPointer {
         didSet {
             guard target !== oldValue else { return }
             pressed = nil
+            browserPressed = false
             onKeyboard = false
             anchor = nil
             location = nil
@@ -47,6 +50,7 @@ final class GlassesPointer {
     var keyboard: GlassesScreenKeyboard = .shared
     /// A left button went down on a key of it, and its release is still to come.
     private var onKeyboard = false
+    private var browserPressed = false
 
     /// Whether `location` is over `spot`.
     private func over(_ spot: CGRect?) -> Bool {
@@ -56,13 +60,17 @@ final class GlassesPointer {
         return rect.contains(location)
     }
 
-    /// The area the pointer moves in, in the terminal's visible-area
-    /// coordinates: the terminal, and below it the keyboard while that's up
-    /// (the terminal shrinks to make room, and the keys are clicked with
-    /// this same pointer).
+    /// Pointer coordinates start at the top left of the terminal, which
+    /// stays at the window origin even as the split moves.
+    private var overBrowser: Bool {
+        guard let target, let window = target.window, let location,
+              GlassesBrowser.shared.split else { return false }
+        return GlassesSplit.isBrowser(location, terminal: target.bounds.size, screen: window.bounds.size)
+    }
+
     private var extent: CGSize {
         guard let target else { return .zero }
-        if keyboard.isUp, let window = target.window { return window.bounds.size }
+        if (keyboard.isUp || GlassesBrowser.shared.split), let window = target.window { return window.bounds.size }
         return target.bounds.size
     }
 
@@ -116,7 +124,7 @@ final class GlassesPointer {
     /// `scaled` applies `speed`, which suits raw mouse counts; the trackpad
     /// does its own scaling and passes false.
     func move(dx: CGFloat, dy: CGFloat, scaled: Bool = true) {
-        guard onGlasses, let target, let start = placed() else { return }
+        guard onGlasses, let start = placed() else { return }
         let size = extent
         let factor = scaled ? speed : 1
         location = CGPoint(x: min(max(start.x + dx * factor, 0), size.width - 1),
@@ -144,7 +152,7 @@ final class GlassesPointer {
     /// click of a double or triple click.
     /// Whether a button is held, so the same click arriving twice (as a
     /// mouse button and as a touch from the phone's pointer) presses once.
-    var isPressed: Bool { pressed != nil || onKeyboard }
+    var isPressed: Bool { pressed != nil || onKeyboard || browserPressed }
 
     func press(_ button: Button, startsDrag: Bool = false) {
         guard onGlasses else { return }
@@ -156,6 +164,23 @@ final class GlassesPointer {
             if button == .left {
                 onKeyboard = true
                 keyboard.pointerDown(x: point.x, y: point.y)
+            }
+            return
+        }
+        if overBrowser, let location {
+            guard button == .left else { return }
+            browserPressed = true
+            let browser = GlassesBrowser.shared
+            guard browser.hasPage, let window = target.window,
+                  browser.web.window === window else {
+                browser.requestPhone(forms: false)
+                return
+            }
+            let local = browser.web.convert(location, from: window)
+            if browser.web.bounds.contains(local) {
+                browser.click(at: local)
+            } else {
+                browser.requestPhone(forms: false)
             }
             return
         }
@@ -202,6 +227,7 @@ final class GlassesPointer {
     }
 
     func release(_ button: Button) {
+        if button == .left, browserPressed { browserPressed = false; return }
         if button == .left, onKeyboard {
             onKeyboard = false
             keyboard.pointerUp()
@@ -232,6 +258,11 @@ final class GlassesPointer {
         guard onGlasses else { return }
         _ = placed()
         guard let target, lines != 0 else { return }
+        if overBrowser {
+            show()
+            GlassesBrowser.shared.scroll(lines)
+            return
+        }
         show()
         let terminal = target.getTerminal()
         if terminal.mouseMode != .off, let cell = screenCell() {
@@ -269,7 +300,7 @@ final class GlassesPointer {
     }
 
     private func drag() {
-        guard keyboardPoint == nil, let target, let cell = screenCell() else { return }
+        guard keyboardPoint == nil, !overBrowser, let target, let cell = screenCell() else { return }
         let terminal = target.getTerminal()
         switch terminal.mouseMode {
         case .off:
@@ -357,6 +388,12 @@ final class GlassesMouseInput {
     static let enabledKey = "glassesBluetoothMouse"
     /// Read live, so turning it off stops the mouse at once.
     var isEnabled: () -> Bool = { UserDefaults.standard.bool(forKey: GlassesMouseInput.enabledKey) }
+    // UIKit delivers phone mouse clicks while GameController also reports them.
+    var usingPhoneBrowser = false {
+        didSet {
+            if usingPhoneBrowser { pointer.release(.left) }
+        }
+    }
     var pointer: GlassesPointer = .shared
     let status = MouseStatus()
     private var observers: [NSObjectProtocol] = []
@@ -403,7 +440,7 @@ final class GlassesMouseInput {
     }
 
     func moved(dx: Float, dy: Float) {
-        guard isEnabled() else { return }
+        guard !usingPhoneBrowser, isEnabled() else { return }
         // While the phone's pointer is driving it, the same mouse's raw
         // movement would move it twice.
         status.moves += 1
@@ -417,7 +454,7 @@ final class GlassesMouseInput {
     /// pointer meets the phone's edge. Following the phone's pointer instead
     /// means every point on the phone is a point on the glasses.
     func hovered(fractionX: CGFloat, fractionY: CGFloat) {
-        guard isEnabled() else { return }
+        guard !usingPhoneBrowser, isEnabled() else { return }
         lastHover = now()
         status.hovers += 1
         status.followsPhone = true
@@ -430,14 +467,14 @@ final class GlassesMouseInput {
     func touchClick(_ phase: UITouch.Phase, fractionX: CGFloat, fractionY: CGFloat) {
         switch phase {
         case .began:
-            guard isEnabled() else { return }
+            guard !usingPhoneBrowser, isEnabled() else { return }
             lastHover = now()
             pointer.place(fractionX: fractionX, fractionY: fractionY)
             guard !pointer.isPressed else { return }
             status.clicks += 1
             pointer.press(.left)
         case .moved:
-            guard isEnabled() else { return }
+            guard !usingPhoneBrowser, isEnabled() else { return }
             lastHover = now()
             pointer.place(fractionX: fractionX, fractionY: fractionY)
         default:
@@ -466,7 +503,7 @@ final class GlassesMouseInput {
         // A release always goes through, so turning the mouse off mid-drag
         // doesn't leave a button held.
         if isPressed {
-            guard isEnabled() else { return }
+            guard !usingPhoneBrowser, isEnabled() else { return }
             lastPress = now()
             guard !pointer.isPressed else { return }
             pointer.press(which)
@@ -476,7 +513,7 @@ final class GlassesMouseInput {
     }
 
     func scrolled(_ value: Float) {
-        guard isEnabled() else { return }
+        guard !usingPhoneBrowser, isEnabled() else { return }
         pointer.scroll(lines: Int(value.rounded()))
     }
 }

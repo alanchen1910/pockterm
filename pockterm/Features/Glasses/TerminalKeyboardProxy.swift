@@ -1,3 +1,4 @@
+// Modified to route the browser shortcut outside the shell.
 import SwiftUI
 import UIKit
 import SwiftTerm
@@ -215,6 +216,12 @@ final class TerminalKeyboardProxy: UIView, UITextInput {
             for press in presses {
                 guard let key = press.key else { continue }
                 let flags = key.modifierFlags
+                if key.keyCode == .keyboardL, flags.contains(.command),
+                   flags.intersection([.control, .alternate, .shift]).isEmpty {
+                    GlassesBrowser.shared.requestPhone(forms: false)
+                    rest.remove(press)
+                    continue
+                }
                 guard let bytes = HardwareKeys.bytes(
                     characters: key.charactersIgnoringModifiers, keyCode: key.keyCode.rawValue,
                     control: flags.contains(.control),
